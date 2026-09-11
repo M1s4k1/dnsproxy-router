@@ -772,6 +772,21 @@ else
   DNSSEC="false"
 fi
 
+# 明文 UDP 入站读缓冲：更大缓冲减少突发流量下的内核丢包；0 用系统默认。
+# 仅对 plain_dns 生效（未开启 plain_dns 时此值被忽略）。
+if [ "$PLAIN_ENABLED" = "true" ]; then
+  UDP_BUFFER_SIZE="$(ask_int "明文 UDP 入站读缓冲大小（字节；0 用系统默认）" "0" 0)"
+else
+  UDP_BUFFER_SIZE="0"
+fi
+
+# 拒绝 ANY 查询（防 DNS 反射放大攻击）。
+if ask_yn "拒绝 ANY 类型查询（防反射放大攻击）" "n"; then
+  REFUSE_ANY="true"
+else
+  REFUSE_ANY="false"
+fi
+
 # --- 6. 生成 config.yaml ---
 say ""
 info "【6/6】生成配置并部署"
@@ -838,6 +853,8 @@ health_http: "${HEALTH_HTTP}"
 breaker_fail_threshold: ${BREAKER_FAIL_THRESHOLD}
 breaker_cooldown: ${BREAKER_COOLDOWN}
 dnssec: ${DNSSEC}
+udp_buffer_size: ${UDP_BUFFER_SIZE}
+refuse_any: ${REFUSE_ANY}
 
 dns:
 ${DNS_BLOCK}

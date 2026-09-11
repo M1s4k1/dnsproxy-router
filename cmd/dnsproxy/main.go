@@ -73,6 +73,10 @@ func main() {
 		UpstreamConfig:         placeholder,
 		UpstreamMode:           proxy.UpstreamModeParallel,
 		EnableEDNSClientSubnet: enableECS,
+		// 明文 UDP 入站读缓冲：更大缓冲减少突发流量下的内核丢包。
+		UDPBufferSize: cfg.UDPBufferSize,
+		// 拒绝 ANY 查询，防 DNS 反射放大攻击。
+		RefuseAny: cfg.RefuseAny,
 	}
 
 	// 明文 DNS（UDP + TCP 同端口）。

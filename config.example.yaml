@@ -1,7 +1,7 @@
 # dnsproxy-router 配置示例
 # 用法：复制为 config.yaml 后，把下面示例值替换成你自己的再启动。
 #   cp config.example.yaml config.yaml
-# 字段说明见 README。
+# 字段说明见 doc/configuration.md。
 
 # 是否使用域名（true 时用域名签发证书，domain 为证书域名）
 use_domain: true
@@ -119,6 +119,15 @@ breaker_cooldown: 0s
 # DNSSEC：客户端请求带 DO 位时向上游透传 DO 位、缓存 RRSIG 等签名记录。
 # 仅透传、不验证签名。false 关闭。注意：此字段不可热重载，改动需 restart。
 dnssec: false
+
+# 明文 DNS（UDP）入站 socket 读缓冲大小（字节）。更大的缓冲能在突发流量下
+# 减少内核丢包；0 表示不设置（用系统默认）。仅对 listeners.plain_dns 生效。
+# 注意：此字段不可热重载，改动需 restart。
+udp_buffer_size: 0
+
+# 拒绝 ANY 类型查询（返回 NOTIMPLEMENTED），防 DNS 反射放大攻击。注意：此字段
+# 不可热重载，改动需 restart。
+refuse_any: false
 
 # 上游服务商 → 查询模式 → 地址
 # 模式键：DNS-over-HTTPS / DNS-over-TLS / DNS-over-QUIC / Plain DNS

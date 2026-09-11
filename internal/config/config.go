@@ -141,6 +141,13 @@ type Config struct {
 	// DNSSEC: 是否向上游请求 DNSSEC 记录（在请求中设 DO 位）并缓存 RRSIG 等
 	// 签名记录；客户端带 DO 位查询时即可命中缓存返回签名记录。仅透传、不验证。
 	DNSSEC bool `yaml:"dnssec"`
+	// UDPBufferSize: 明文 DNS（UDP）入站 socket 的读缓冲大小（字节）。更大的
+	// 缓冲能在突发流量下减少内核丢包；0 表示不设置（用系统默认）。仅对
+	// listeners.plain_dns 生效。
+	UDPBufferSize int `yaml:"udp_buffer_size"`
+	// RefuseAny: 是否拒绝 ANY 类型的查询（返回 NOTIMPLEMENTED）。防 DNS 反射
+	// 放大攻击，同时省去对 ANY 的处理开销。
+	RefuseAny bool `yaml:"refuse_any"`
 	// DNS: 上游服务商 → 查询模式 → 地址。
 	// 模式键形如 "DNS-over-HTTPS" / "DNS-over-TLS" / "DNS-over-QUIC" / "Plain DNS"。
 	DNS map[string]map[string]string `yaml:"dns"`
@@ -284,6 +291,10 @@ func DefaultConfig() Config {
 		BreakerCooldown:      Duration(0),
 		// DNSSEC 默认关闭：仅透传、不验证，需显式开启。
 		DNSSEC: false,
+		// UDPBufferSize 默认 0（不设置，用系统默认）。
+		UDPBufferSize: 0,
+		// RefuseAny 默认关闭。
+		RefuseAny: false,
 		// BootstrapCacheTTL 默认 0（不缓存），需显式配置才缓存。
 		// DNS 默认留空：上游端点属用户私密配置，请通过 config.yaml 或
 		// interactive-setup.sh 自行填写（空值会被 LoadConfig 校验拒绝）。
@@ -468,6 +479,9 @@ func (c *Config) normalize() error {
 		// 熔断开启但冷却为 0：无冷却期会导致上游被摘除后立即半开放行、
 		// 打故障上游，故回退默认 30s 冷却。
 		c.BreakerCooldown = Duration(30 * time.Second)
+	}
+	if c.UDPBufferSize < 0 {
+		return fmt.Errorf("udp_buffer_size 不能为负，当前为 %d", c.UDPBufferSize)
 	}
 	for name, w := range c.UpstreamWeights {
 		if name == "" {

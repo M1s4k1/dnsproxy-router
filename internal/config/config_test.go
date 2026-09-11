@@ -789,3 +789,55 @@ dns:
 		t.Fatalf("dnssec: true 应被解析为开启")
 	}
 }
+
+func TestLoadConfigUDPBufferRefuseAny(t *testing.T) {
+	y := `
+listeners:
+  doh:
+    enabled: true
+cert:
+  mode: "acme"
+  cert_path: "/tmp/a.pem"
+  key_path: "/tmp/b.pem"
+udp_buffer_size: 262144
+refuse_any: true
+dns:
+  cf:
+    DNS-over-HTTPS: "https://example.com/dns-query"
+`
+	if err := writeTemp(y); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfig("/tmp/ecs_test_config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig 失败: %v", err)
+	}
+	if c.UDPBufferSize != 262144 {
+		t.Fatalf("UDPBufferSize 解析错误: %d", c.UDPBufferSize)
+	}
+	if !c.RefuseAny {
+		t.Fatalf("refuse_any: true 应被解析为开启")
+	}
+}
+
+func TestLoadConfigNegativeUDPBuffer(t *testing.T) {
+	y := `
+listeners:
+  doh:
+    enabled: true
+cert:
+  mode: "acme"
+  cert_path: "/tmp/a.pem"
+  key_path: "/tmp/b.pem"
+udp_buffer_size: -1
+dns:
+  cf:
+    DNS-over-HTTPS: "https://example.com/dns-query"
+`
+	if err := writeTemp(y); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig("/tmp/ecs_test_config.yaml"); err == nil {
+		t.Fatalf("负 udp_buffer_size 应报错")
+	}
+}
