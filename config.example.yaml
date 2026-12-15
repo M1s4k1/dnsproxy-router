@@ -105,6 +105,19 @@ upstream_weights: {}
 # weighted 模式的延时窗口（首个响应后等待多久，超时响应抛弃）
 race_window: 50ms
 
+# 自适应选路 + 锁定（在每家服务商选出最优模式后生效）：
+# 测量轮让所有候选上游按上方 fastest/weighted 方案并发竞速并记录各自耗时；
+# 每个上游收集 sample_requests 个样本后计算统计值（mean/median/trimmed_mean），
+# 保留 统计值 <= 最快统计值 + grace_ms 的上游中耗时最短的前 keep 个；
+# 接下来 lock_minutes 分钟内只用这些保留的上游竞速（减少上游重复请求），
+# 到期后由下一条查询触发新一轮测量。失败/超时样本按 timeout_ms 惩罚。
+adaptive_sample_requests: 100   # 0 表示禁用自适应选路，回到原有全量竞速
+adaptive_grace_ms: 15
+adaptive_keep: 1
+adaptive_lock_minutes: 1440   # 分钟，1440 = 24 小时
+adaptive_stat: median         # mean | median | trimmed_mean
+adaptive_timeout_ms: 3000
+
 # 健康检查 HTTP 监听地址，提供 /healthz 就绪探针（选路未就绪返回 503）。
 # 留空 "" 表示不启用。注意：此字段不可热重载，改动需 restart。
 health_http: ""

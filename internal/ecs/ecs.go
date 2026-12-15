@@ -69,6 +69,9 @@ func setECSOverride(m *dns.Msg, prefix netip.Prefix) {
 	opt := m.IsEdns0()
 	if opt == nil {
 		opt = &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
+		// 新建 OPT 时必须给出非零 UDP payload size（RFC 6891 建议至少 1232），
+		// 否则发往上游的 EDNS OPT 尺寸为 0，部分上游可能异常响应。
+		opt.SetUDPSize(1232)
 		m.Extra = append(m.Extra, opt)
 	}
 

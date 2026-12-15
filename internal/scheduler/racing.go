@@ -180,20 +180,45 @@ func (r *racingUpstream) Close() error {
 
 var _ upstream.Upstream = (*racingUpstream)(nil)
 
-// cachingUpstream 在聚合上游外层加一层响应缓存，并附带两项优化：
-//   - 请求合并：相同查询并发到达时，只向聚合上游发一份，其余等待共享，避免
-//     缓存未命中时的回源放大（singleflight 语义）。
-//   - 乐观缓存（stale-while-revalidate）：命中 stale 条目时先返回旧答案，再
-//     后台异步回源刷新，消除「过期瞬间缓存击穿」与回源延迟。
-type cachingUpstream struct {
+// coalescingUpstream 是独立的请求合并包装层（singleflight 语义）：相同查询
+// 并发到达时只向内部上游发一份，其余等待并共享结果。始终生效，不依赖缓存开关。
+type coalescingUpstream struct {
 	upstream upstream.Upstream
-	cache    *cache.Cache
 	coalesce coalescer
 }
 
-// Exchange 先查缓存，命中则返回副本；否则经请求合并回源并把可缓存响应回填。
+func newCoalescingUpstream(u upstream.Upstream) *coalescingUpstream {
+	return &coalescingUpstream{upstream: u}
+}
+
+// Exchange 对可形成稳定 key 的单问题查询做并发合并；其余直接透传。
+func (c *coalescingUpstream) Exchange(req *dns.Msg) (*dns.Msg, error) {
+	key := cache.Key(req)
+	if key == "" {
+		return c.upstream.Exchange(req)
+	}
+	return c.coalesce.Do(key, func() (*dns.Msg, error) {
+		return c.upstream.Exchange(req)
+	})
+}
+
+func (c *coalescingUpstream) Address() string { return c.upstream.Address() }
+func (c *coalescingUpstream) Close() error    { return c.upstream.Close() }
+
+var _ upstream.Upstream = (*coalescingUpstream)(nil)
+
+// cachingUpstream 在聚合上游外层加一层响应缓存，附带乐观缓存
+// （stale-while-revalidate）：命中 stale 条目时先返回旧答案，再后台异步回源刷新，
+// 消除「过期瞬间缓存击穿」与回源延迟。请求合并由独立的 coalescingUpstream 承担
+// （通常位于本层内部，缓存未命中与 stale 刷新都会经过它合并）。
+type cachingUpstream struct {
+	upstream upstream.Upstream
+	cache    *cache.Cache
+}
+
+// Exchange 先查缓存，命中则返回副本；否则回源并把可缓存响应回填。
 func (c *cachingUpstream) Exchange(req *dns.Msg) (*dns.Msg, error) {
-	// 单问题之外的请求无法形成稳定缓存键，直接透传、不参与缓存与合并。
+	// 单问题之外的请求无法形成稳定缓存键，直接透传、不参与缓存。
 	key := cache.Key(req)
 	if key == "" {
 		return c.upstream.Exchange(req)
@@ -205,42 +230,40 @@ func (c *cachingUpstream) Exchange(req *dns.Msg) (*dns.Msg, error) {
 
 	// 命中 stale 条目：先返回旧答案（短 TTL），再后台刷新。
 	if resp, ok := c.cache.GetStale(req); ok {
-		c.refreshAsync(key, req)
+		c.refreshAsync(req)
 		return resp, nil
 	}
 
-	return c.coalesce.Do(key, func() (*dns.Msg, error) {
-		resp, err := c.upstream.Exchange(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp != nil {
-			// TTL 覆写：钳制后的 TTL 既决定返回给客户端的可见值，也（在跟随
-			// 记录 TTL 模式下）决定缓存过期时间。先钳制再缓存，保证两者一致。
-			c.cache.Clamp(resp)
-			c.cache.Set(req, resp)
-		}
-		return resp, nil
-	})
+	resp, err := c.upstream.Exchange(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp != nil {
+		// TTL 覆写：钳制后的 TTL 既决定返回给客户端的可见值，也（在跟随
+		// 记录 TTL 模式下）决定缓存过期时间。先钳制再缓存，保证两者一致。
+		c.cache.Clamp(resp)
+		c.cache.Set(req, resp)
+	}
+	return resp, nil
 }
 
-// refreshAsync 后台异步回源刷新 stale 条目；期间同一 key 只发一份。刷新结果
-// 只用于回填缓存，不阻塞当前请求，故忽略返回与错误（错误由回源路径自身日志）。
-func (c *cachingUpstream) refreshAsync(key string, req *dns.Msg) {
+// refreshAsync 后台异步回源刷新 stale 条目；期间同一 key 只发一份（由内层
+// coalescingUpstream 合并）。刷新结果只用于回填缓存，不阻塞当前请求，故忽略
+// 返回与错误（错误由回源路径自身日志）。
+func (c *cachingUpstream) refreshAsync(req *dns.Msg) {
 	// 快照请求：异步 goroutine 在 Exchange 返回后仍持有 req，而上层可能已
 	// 修改或复用原始 req，必须隔离，避免数据竞争。
 	reqCopy := req.Copy()
-	go c.coalesce.Do(key, func() (*dns.Msg, error) {
+	go func() {
 		resp, err := c.upstream.Exchange(reqCopy)
 		if err != nil {
-			return nil, err
+			return
 		}
 		if resp != nil {
 			c.cache.Clamp(resp)
 			c.cache.Set(reqCopy, resp)
 		}
-		return resp, nil
-	})
+	}()
 }
 
 func (c *cachingUpstream) Address() string { return c.upstream.Address() }

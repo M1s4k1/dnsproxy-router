@@ -130,6 +130,19 @@ type Config struct {
 	// RaceWindow: weighted 模式的延时窗口（如 50ms）。第一个成功响应后，
 	// 窗口期内到达的成功响应均纳入候选，超时抛弃。
 	RaceWindow Duration `yaml:"race_window"`
+	// AdaptiveSampleRequests: 自适应选路测量轮需要统计的请求数（默认 100）；
+	// 显式设为 0 表示禁用自适应选路，回退到原有全量竞速方案。
+	AdaptiveSampleRequests *int `yaml:"adaptive_sample_requests"`
+	// AdaptiveGraceMs: 自适应选路宽限值（毫秒）：允许耗时 = 最快统计值 + grace_ms（默认 15）。
+	AdaptiveGraceMs int `yaml:"adaptive_grace_ms"`
+	// AdaptiveKeep: 自适应选路筛选后最多保留的上游数量（默认 1）。
+	AdaptiveKeep int `yaml:"adaptive_keep"`
+	// AdaptiveLockMinutes: 筛选结果锁定时长（分钟，默认 1440 即 24 小时）。
+	AdaptiveLockMinutes int `yaml:"adaptive_lock_minutes"`
+	// AdaptiveStat: 上游耗时统计量：mean / median（默认）/ trimmed_mean。
+	AdaptiveStat string `yaml:"adaptive_stat"`
+	// AdaptiveTimeoutMs: 上游单次查询超时（毫秒），也作为失败样本的惩罚值（默认 3000）。
+	AdaptiveTimeoutMs int `yaml:"adaptive_timeout_ms"`
 	// HealthHTTP: 健康检查 HTTP 监听地址（如 127.0.0.1:8080），提供 /healthz
 	// 就绪探针；空字符串表示禁用。
 	HealthHTTP string `yaml:"health_http"`
@@ -156,6 +169,11 @@ type Config struct {
 // boolPtr 返回指向 b 的指针，用于构造可选 bool 字段的默认值。
 func boolPtr(b bool) *bool {
 	return &b
+}
+
+// intPtr 返回指向 n 的指针，用于构造可选 int 字段的默认值。
+func intPtr(n int) *int {
+	return &n
 }
 
 // durationPtr 返回指向 d 的指针，用于构造可选 duration 字段的默认值。
@@ -283,6 +301,13 @@ func DefaultConfig() Config {
 		UpstreamMode:    "fastest",
 		UpstreamWeights: map[string]int{},
 		RaceWindow:      Duration(50 * time.Millisecond),
+		// Adaptive 选路默认开启：100 条测量样本、15ms 宽限、保留 1 个、锁定 24 小时、median、超时 3s。
+		AdaptiveSampleRequests: intPtr(100),
+		AdaptiveGraceMs:        15,
+		AdaptiveKeep:           1,
+		AdaptiveLockMinutes:    1440,
+		AdaptiveStat:           "median",
+		AdaptiveTimeoutMs:      3000,
 		// HealthHTTP 默认空（禁用 /healthz），需显式配置才启用。
 		HealthHTTP: "",
 		// 熔断默认关闭（阈值 0 = 禁用）。省略 breaker_fail_threshold 字段时，
@@ -461,6 +486,35 @@ func (c *Config) normalize() error {
 	}
 	if c.RaceWindow <= 0 {
 		c.RaceWindow = Duration(50 * time.Millisecond)
+	}
+	if c.AdaptiveSampleRequests == nil {
+		c.AdaptiveSampleRequests = intPtr(100)
+	}
+	if *c.AdaptiveSampleRequests < 0 {
+		return fmt.Errorf("adaptive_sample_requests 不能为负，当前为 %d", *c.AdaptiveSampleRequests)
+	}
+	if c.AdaptiveGraceMs < 0 {
+		return fmt.Errorf("adaptive_grace_ms 不能为负，当前为 %d", c.AdaptiveGraceMs)
+	}
+	if c.AdaptiveGraceMs == 0 {
+		c.AdaptiveGraceMs = 15
+	}
+	if c.AdaptiveKeep <= 0 {
+		c.AdaptiveKeep = 1
+	}
+	if c.AdaptiveLockMinutes <= 0 {
+		c.AdaptiveLockMinutes = 1440
+	}
+	if c.AdaptiveTimeoutMs <= 0 {
+		c.AdaptiveTimeoutMs = 3000
+	}
+	if c.AdaptiveStat == "" {
+		c.AdaptiveStat = "median"
+	}
+	switch c.AdaptiveStat {
+	case "mean", "median", "trimmed_mean":
+	default:
+		return fmt.Errorf("adaptive_stat 必须为 mean/median/trimmed_mean，当前为 %q", c.AdaptiveStat)
 	}
 	if c.HealthHTTP != "" {
 		// 用 net.SplitHostPort 校验，与 main.go 里 net.Listen 接受的格式一致：

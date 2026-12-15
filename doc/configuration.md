@@ -42,6 +42,12 @@
 | `upstream_mode` | 查询结果赛马模式：`fastest` \| `weighted` | `fastest` |
 | `upstream_weights` | `weighted` 模式下各服务商权重（1-100），键为服务商名 | 空（默认 1） |
 | `race_window` | `weighted` 模式的延时窗口 | `50ms` |
+| `adaptive_sample_requests` | 自适应选路：测量轮每个上游收集的耗时样本数（≈请求数）；`0` 禁用自适应选路，未设置默认 100，负数报错 | `100` |
+| `adaptive_grace_ms` | 自适应选路：宽限值（毫秒），允许耗时 = 最快统计值 + grace；`0` 回退默认、负数报错 | `15` |
+| `adaptive_keep` | 自适应选路：筛选后最多保留的上游数量（至少保留 1 个） | `1` |
+| `adaptive_lock_minutes` | 自适应选路：筛选结果锁定时长（分钟） | `1440` |
+| `adaptive_stat` | 自适应选路：耗时统计量：`mean` \| `median` \| `trimmed_mean` | `median` |
+| `adaptive_timeout_ms` | 自适应选路：单次上游查询超时（毫秒），同时作为失败样本的惩罚值 | `3000` |
 | `health_http` | `/healthz` 就绪探针监听地址（如 `127.0.0.1:8080`；留空禁用） | 空 |
 | `breaker_fail_threshold` | 上游熔断阈值：连续失败 N 次临时摘除（`0` 禁用） | `0`（禁用） |
 | `breaker_cooldown` | 熔断冷却时长，冷却后自动半开恢复 | `0s`（开启熔断时省略则回退 `30s`） |
@@ -109,7 +115,7 @@ listeners:
 | `lfu` | 最不经常使用 | 访问次数最少的条目（同次数按插入先后） |
 
 - **乐观缓存（stale-while-revalidate）**：设 `cache_stale_max_age > 0` 后，条目过期但仍在窗口内时，先返回旧答案（TTL 由 `cache_stale_answer_ttl` 决定），同时后台异步回源刷新。这样「过期瞬间」不会引发缓存击穿，客户端也不用等上游往返。默认 `0s` 关闭。
-- **请求合并**：相同查询并发到达时，缓存层只向聚合上游发一份，其余等待共享结果，避免回源放大（缓存开启时始终生效，无需配置）。
+- **请求合并**：相同查询并发到达时，只向聚合上游发一份，其余等待共享结果，避免回源放大（由独立合并层承担，与是否开启缓存无关，始终生效，无需配置）。
 - **TTL 覆写（上下限钳制）**：`ttl_min` / `ttl_max` 对上游返回的记录 TTL 做钳制——低于 `ttl_min` 拉高、高于 `ttl_max` 压低，区间内保留原值。钳制后的 TTL 同时决定**返回给客户端的可见 TTL**与**缓存过期时间**（`cache_ttl` 为 `0s` 跟随记录 TTL 时）。`ttl_min` 可把上游返回的 0-TTL 记录拉高以便缓存；`ttl_max` 可防止超大 TTL 造成缓存污染。两者均 `0s` 表示不启用。
 
 ```yaml
@@ -199,6 +205,37 @@ race_window: 50ms
 - 未在 `upstream_weights` 中列出的服务商默认权重 1（最低）。
 - `race_window` 越大，越偏向「等权重最高的那家」；越小越接近「最快返回」。
 - `fastest` 模式下 `upstream_weights` 与 `race_window` 均被忽略。
+
+## `adaptive_*` 字段：自适应选路 + 锁定（减少上游重复请求）
+
+在每家服务商已经选出最优模式之后，调度层在原有 `racingUpstream` 竞速方案外面包一层
+自适应选路，复用原有 fastest/weighted 语义：
+
+1. **测量轮**：所有候选上游按 `upstream_mode` 正常竞速并响应客户端；每个上游额外记录
+   自身耗时（通过计时包装），累计每个上游 `adaptive_sample_requests` 个样本后进入评估。
+   失败/超时/无响应样本以 `adaptive_timeout_ms` 作为惩罚值计入统计。
+2. **统计**：对每个上游的样本计算 `adaptive_stat`（`mean` 平均 / `median` 中位数 /
+   `trimmed_mean` 去掉最高最低各 10% 后平均）。
+3. **筛选**：`allowed = 最快统计值 + adaptive_grace_ms`；统计值 `<= allowed` 的上游按耗时
+   升序排序，最多保留 `adaptive_keep` 个（不足 keep 时保留全部达标者，至少保留 1 个）。
+4. **锁定**：接下来 `adaptive_lock_minutes` 分钟内只对保留的上游使用原有竞速方案
+   （`adaptive_keep: 1` 时即为单上游透传，不再并发其他上游，从而显著减少上游请求）。
+5. **到期**：锁定时长结束后的第一条查询触发新一轮测量轮。
+
+```yaml
+adaptive_sample_requests: 100
+adaptive_grace_ms: 15
+adaptive_keep: 1
+adaptive_lock_minutes: 1440   # 24 小时
+adaptive_stat: median
+adaptive_timeout_ms: 3000
+```
+
+- 测量轮中各上游的并发竞速及结果选择仍由原 `fastest` / `weighted` 实现完成，
+  自适应层只负责采样统计、筛选和决定锁定阶段参与竞速的上游子集。
+- `adaptive_sample_requests: 0` 表示禁用自适应选路，直接使用原有 `fastest` / `weighted` 全量竞速方案。
+- 熔断（`breaker_*`）仍作用于原有竞速层：测量轮与锁定轮各自独立维护熔断状态。
+- 缓存（`cache_enabled`）包在自适应层外层：缓存命中不触发上游查询，也不计入测量样本。
 
 ## `dns` 字段：服务商 → 模式 → 地址
 

@@ -105,3 +105,30 @@ func TestSetECSOverrideIPv6(t *testing.T) {
 		t.Fatalf("IPv6 ECS 错误: %+v", ecs)
 	}
 }
+
+// 测试客户端无 OPT 时 override 新建 OPT 的 UDPSize 不为 0
+func TestSetECSOverrideCreatesOPTWithUDPSize(t *testing.T) {
+	m := new(dns.Msg)
+	m.SetQuestion("example.com.", dns.TypeA)
+	if m.IsEdns0() != nil {
+		t.Fatal("setup 失败：不应有 OPT")
+	}
+	pfx := netip.MustParsePrefix("223.5.5.0/24")
+	setECSOverride(m, pfx)
+	opt := m.IsEdns0()
+	if opt == nil {
+		t.Fatal("override 应创建 OPT")
+	}
+	if opt.UDPSize() != 1232 {
+		t.Fatalf("新建 OPT 的 UDPSize 应为 1232，得到 %d", opt.UDPSize())
+	}
+	var ecs *dns.EDNS0_SUBNET
+	for _, o := range opt.Option {
+		if e, ok := o.(*dns.EDNS0_SUBNET); ok {
+			ecs = e
+		}
+	}
+	if ecs == nil || ecs.Family != 1 || ecs.SourceNetmask != 24 {
+		t.Fatalf("ECS 选项错误: %+v", ecs)
+	}
+}

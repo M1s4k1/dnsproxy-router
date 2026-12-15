@@ -269,8 +269,14 @@ func (s *Scheduler) probeAndSelect(ctx context.Context) {
 
 	selAddr := make(map[string]string, len(selected))
 	selUp := make(map[string]upstream.Upstream, len(selected))
+	names := make([]string, 0, len(selected))
+	for name := range selected {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	members := make([]racingMember, 0, len(selected))
-	for name, b := range selected {
+	for _, name := range names {
+		b := selected[name]
 		selAddr[name] = b.addr
 		selUp[name+"\x00"+b.addr] = b.upstream
 		members = append(members, racingMember{
@@ -292,21 +298,43 @@ func (s *Scheduler) probeAndSelect(ctx context.Context) {
 
 	var newCfg *proxy.CustomUpstreamConfig
 	if len(members) > 0 {
-		// 把「多家当前最优线路」收拢为一个聚合上游，交给库的单元素 exchange
-		// 路径（UpstreamModeParallel 对单元素直接调 Exchange），由聚合上游内部
-		// 并发查询并实现 fastest（谁先成功用谁）或 weighted（加权 + 延时窗口）。
 		weighted := s.cfg.UpstreamMode == "weighted"
-		racing := newRacing(members, weighted, time.Duration(s.cfg.RaceWindow))
+		window := time.Duration(s.cfg.RaceWindow)
 
-		// 熔断：连续失败达到阈值的成员在冷却期内不参与查询，实现周期内快速失败。
-		if s.cfg.BreakerFailThreshold > 0 {
-			racing.breaker = newBreaker(len(members), s.cfg.BreakerFailThreshold,
-				time.Duration(s.cfg.BreakerCooldown), s.logger)
+		// 在原有竞速方案（fastest/weighted）之外包一层自适应选路+锁定：
+		// 测量轮对全部成员并发竞速并记录耗时，达到 sample_requests 后筛选并
+		// 在 lock_minutes 内只对保留的成员使用原有竞速方案，减少重复请求。
+		// adaptive_sample_requests=0 表示禁用，直接使用原有竞速方案。
+		var agg upstream.Upstream
+		if s.cfg.AdaptiveSampleRequests != nil && *s.cfg.AdaptiveSampleRequests > 0 {
+			agg = newAdaptiveUpstream(members, adaptiveOpts{
+				sampleRequests:       *s.cfg.AdaptiveSampleRequests,
+				graceMs:              s.cfg.AdaptiveGraceMs,
+				keep:                 s.cfg.AdaptiveKeep,
+				lockMinutes:          s.cfg.AdaptiveLockMinutes,
+				stat:                 s.cfg.AdaptiveStat,
+				timeoutMs:            s.cfg.AdaptiveTimeoutMs,
+				weighted:             weighted,
+				window:               window,
+				breakerFailThreshold: s.cfg.BreakerFailThreshold,
+				breakerCooldown:      time.Duration(s.cfg.BreakerCooldown),
+				logger:               s.logger,
+				names:                names,
+			})
+		} else {
+			racing := newRacing(members, weighted, window)
+			if s.cfg.BreakerFailThreshold > 0 {
+				racing.breaker = newBreaker(len(members), s.cfg.BreakerFailThreshold,
+					time.Duration(s.cfg.BreakerCooldown), s.logger)
+			}
+			agg = racing
 		}
+
+		// 请求合并独立成层，始终生效（不依赖缓存开启，缓存未命中/stale 刷新都会经过）。
+		finalUp := upstream.Upstream(newCoalescingUpstream(agg))
 
 		// 缓存包在聚合层外层：一个请求先查缓存，未命中才并发查所有子并回填，
 		// 避免各上游重复查询。共享同一实例，跟随选路生命周期，选路变化时重建。
-		var finalUp upstream.Upstream = racing
 		if *s.cfg.CacheEnabled {
 			shared := cache.New(cache.Config{
 				MaxBytes:       int64(s.cfg.CacheSizeBytes),
@@ -317,7 +345,7 @@ func (s *Scheduler) probeAndSelect(ctx context.Context) {
 				MinTTL:         time.Duration(s.cfg.TTLMin),
 				MaxTTL:         time.Duration(s.cfg.TTLMax),
 			})
-			finalUp = s.wrapCached(racing, shared)
+			finalUp = s.wrapCached(finalUp, shared)
 		}
 
 		// 缓存由 wrapping 的 cachingUpstream 承担（支持固定 TTL 与
@@ -409,13 +437,25 @@ func closeFresh(results []probeResult, keep upstream.Upstream) {
 // probeMode 连续探测 ProbeCount 次，返回成功子集的中位数 RTT。容忍单次抖动：
 // 只要有一次成功即算可用；全部失败才返回首个错误，供上层打日志定位
 // （此前失败被静默吞掉，排障困难）。
-func (s *Scheduler) probeMode(_ context.Context, u upstream.Upstream) (rtt time.Duration, err error) {
+func (s *Scheduler) probeMode(ctx context.Context, u upstream.Upstream) (rtt time.Duration, err error) {
 	// 各 provider/mode 的探测并发进行，Exchange 可能改写请求，故每 goroutine 用副本。
 	msg := s.probeMsg.Copy()
 	var rtts []time.Duration
 	var firstErr error
 
 	for i := 0; i < s.cfg.ProbeCount; i++ {
+		// 探测循环内响应关停/热重载取消，避免上游无响应时把调度器退出拖住。
+		select {
+		case <-ctx.Done():
+			if len(rtts) > 0 {
+				return median(rtts), nil
+			}
+			if firstErr != nil {
+				return 0, firstErr
+			}
+			return 0, ctx.Err()
+		default:
+		}
 		start := time.Now()
 		_, err := u.Exchange(msg)
 		elapsed := time.Since(start)

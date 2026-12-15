@@ -106,3 +106,43 @@ func TestCoalescerPropagatesError(t *testing.T) {
 		}
 	}
 }
+
+// TestCoalescingUpstreamMergesConcurrent 验证独立请求合并层在并发相同查询时
+// 只调用一次内部上游，且所有调用者都拿到对应响应。
+func TestCoalescingUpstreamMergesConcurrent(t *testing.T) {
+	up := &countingUpstream{id: "merged", delay: 50 * time.Millisecond}
+	c := newCoalescingUpstream(up)
+
+	const n = 20
+	var wg sync.WaitGroup
+	errCh := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := c.Exchange(question())
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if resp == nil || len(resp.Answer) == 0 {
+				errCh <- nil
+				return
+			}
+			txt, ok := resp.Answer[0].(*dns.TXT)
+			if !ok || len(txt.Txt) == 0 || txt.Txt[0] != "merged" {
+				errCh <- nil
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("Exchange 失败: %v", err)
+		}
+	}
+	if up.calls.Load() != 1 {
+		t.Fatalf("并发相同查询应只调用内部上游 1 次，实际 %d 次", up.calls.Load())
+	}
+}

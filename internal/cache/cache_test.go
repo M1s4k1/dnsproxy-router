@@ -268,3 +268,44 @@ func TestClampDisabled(t *testing.T) {
 		t.Fatalf("未启用钳制时 TTL 不应改变，得到 %d", got.Answer[0].Header().Ttl)
 	}
 }
+
+// TestReplaceEvictsExcess 验证替换已有条目（响应变大）后会把总占用压回 MaxBytes 内。
+func TestReplaceEvictsExcess(t *testing.T) {
+	reqA, reqB := makeReq(nameA), makeReq(nameB)
+
+	big := new(dns.Msg)
+	big.SetReply(reqB)
+	for i := 0; i < 8; i++ {
+		big.Answer = append(big.Answer, &dns.A{
+			Hdr: dns.RR_Header{Name: reqB.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+			A:   net.IPv4(10, 0, 0, byte(i+1)),
+		})
+	}
+	bigSize := int64(big.Len()) + int64(len(keyOf(reqB)))
+	if maxBytes := bigSize + 1; 2*oneSize() > maxBytes {
+		t.Fatalf("测试构造错误：bigSize=%d oneSize=%d", bigSize, oneSize())
+	}
+
+	for _, p := range []Policy{FIFO, LRU, LFU} {
+		c := New(Config{MaxBytes: bigSize + 1, TTL: time.Minute, Eviction: p})
+		c.Set(reqA, makeResp(reqA))
+		c.Set(reqB, makeResp(reqB))
+		if c.Len() != 2 {
+			t.Fatalf("%s: 初始应有 2 条，得到 %d", p, c.Len())
+		}
+		// 替换 B 为更大的响应，总占用超出上限，应逐出 A 并保留 B。
+		c.Set(reqB, big)
+		if c.Size() > bigSize+1 {
+			t.Fatalf("%s: 替换后占用 %d 超过 MaxBytes %d", p, c.Size(), bigSize+1)
+		}
+		if c.Get(reqB) == nil {
+			t.Fatalf("%s: 替换后的 B 应被保留", p)
+		}
+		if c.Get(reqA) != nil {
+			t.Fatalf("%s: 超限时应逐出 A", p)
+		}
+		if c.Len() != 1 {
+			t.Fatalf("%s: 替换逐出后应剩 1 条，得到 %d", p, c.Len())
+		}
+	}
+}

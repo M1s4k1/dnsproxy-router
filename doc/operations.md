@@ -64,7 +64,7 @@ curl http://127.0.0.1:8080/healthz    # 就绪探针（需配置 health_http）
 
 改完 `config.yaml` 后执行 `systemctl reload dnsproxy-router`（或 `kill -HUP <pid>`），程序会重读配置、重建调度器，待新调度器完成首轮选路后才原子切换——不断服务、不丢在途请求。
 
-- **可热重载的字段**：`dns`、缓存/熔断/探测/权重、`ip_priority`、`provider_ip_priority`、`hosts`、`bootstrap`。
+- **可热重载的字段**：`dns`、缓存/熔断/探测/权重/自适应选路（`adaptive_*`）、`ip_priority`、`provider_ip_priority`、`hosts`、`bootstrap`。
 - **不可热重载的字段**（改动需 `restart`）：`listeners`、`cert`、`ecs`、`health_http`、`dnssec`、`udp_buffer_size`、`refuse_any`。前两者涉及监听端口 / TLS 证书，后两者涉及请求改写与探针监听 / 入站 socket 缓冲 / 请求类型过滤，改动需重启进程生效。
 - 热重载失败（配置非法，或新配置所有上游均不可用）会记日志并沿用旧配置。
 

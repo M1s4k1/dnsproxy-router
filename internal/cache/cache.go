@@ -201,6 +201,7 @@ func (c *Cache) Set(req, resp *dns.Msg) {
 
 	if e, ok := c.items[key]; ok {
 		c.replaceEntry(e, resp, size, ttl)
+		c.evictExcessLocked(key)
 		return
 	}
 	c.evictFor(size)
@@ -339,6 +340,50 @@ func (c *Cache) evictFor(size int64) {
 	}
 	for len(c.items) > 0 && c.total+size > c.cfg.MaxBytes {
 		c.evictOne()
+	}
+}
+
+// evictExcessLocked 在替换已有条目后把总占用压回 MaxBytes 内（优先逐出其他
+// 条目，保留刚更新的 keepKey；至少保留 1 条，与插入路径语义一致）。已持有锁。
+func (c *Cache) evictExcessLocked(keepKey string) {
+	if c.cfg.MaxBytes <= 0 {
+		return
+	}
+	for c.total > c.cfg.MaxBytes && len(c.items) > 1 {
+		before := len(c.items)
+		c.evictOneExceptLocked(keepKey)
+		if len(c.items) == before {
+			return
+		}
+	}
+}
+
+// evictOneExceptLocked 按逐出策略移除一个非 keepKey 的条目。已持有锁。
+func (c *Cache) evictOneExceptLocked(keepKey string) {
+	switch c.cfg.Eviction {
+	case FIFO, LRU:
+		for el := c.order.Front(); el != nil; el = el.Next() {
+			e := el.Value.(*entry)
+			if e.key == keepKey {
+				continue
+			}
+			c.removeEntry(e)
+			return
+		}
+	case LFU:
+		if len(c.heap) == 0 {
+			return
+		}
+		if c.heap[0].key != keepKey {
+			c.removeEntry(heap.Pop(&c.heap).(*entry))
+			return
+		}
+		// 堆顶正是刚更新的条目：临时弹出，移除次优条目后再放回。
+		kept := heap.Pop(&c.heap).(*entry)
+		if len(c.heap) > 0 {
+			c.removeEntry(heap.Pop(&c.heap).(*entry))
+		}
+		heap.Push(&c.heap, kept)
 	}
 }
 

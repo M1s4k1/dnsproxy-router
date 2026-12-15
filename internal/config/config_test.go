@@ -841,3 +841,133 @@ dns:
 		t.Fatalf("负 udp_buffer_size 应报错")
 	}
 }
+
+func TestLoadConfigAdaptiveDefaults(t *testing.T) {
+	y := `
+listeners:
+  doh:
+    enabled: true
+cert:
+  mode: "acme"
+  cert_path: "/tmp/a.pem"
+  key_path: "/tmp/b.pem"
+dns:
+  cf:
+    DNS-over-HTTPS: "https://example.com/dns-query"
+`
+	if err := writeTemp(y); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfig("/tmp/ecs_test_config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig 失败: %v", err)
+	}
+	if c.AdaptiveSampleRequests == nil || *c.AdaptiveSampleRequests != 100 || c.AdaptiveGraceMs != 15 ||
+		c.AdaptiveKeep != 1 || c.AdaptiveLockMinutes != 1440 ||
+		c.AdaptiveStat != "median" || c.AdaptiveTimeoutMs != 3000 {
+		t.Fatalf("自适应默认值错误: %+v", c)
+	}
+}
+
+func TestLoadConfigAdaptiveCustom(t *testing.T) {
+	y := `
+listeners:
+  doh:
+    enabled: true
+cert:
+  mode: "acme"
+  cert_path: "/tmp/a.pem"
+  key_path: "/tmp/b.pem"
+adaptive_sample_requests: 20
+adaptive_grace_ms: 50
+adaptive_keep: 2
+adaptive_lock_minutes: 720
+adaptive_stat: mean
+adaptive_timeout_ms: 1500
+dns:
+  cf:
+    DNS-over-HTTPS: "https://example.com/dns-query"
+`
+	if err := writeTemp(y); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfig("/tmp/ecs_test_config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig 失败: %v", err)
+	}
+	if c.AdaptiveSampleRequests == nil || *c.AdaptiveSampleRequests != 20 || c.AdaptiveGraceMs != 50 ||
+		c.AdaptiveKeep != 2 || c.AdaptiveLockMinutes != 720 ||
+		c.AdaptiveStat != "mean" || c.AdaptiveTimeoutMs != 1500 {
+		t.Fatalf("自适应参数解析错误: %+v", c)
+	}
+}
+
+func TestLoadConfigAdaptiveBadStat(t *testing.T) {
+	y := `
+listeners:
+  doh:
+    enabled: true
+cert:
+  mode: "acme"
+  cert_path: "/tmp/a.pem"
+  key_path: "/tmp/b.pem"
+adaptive_stat: p99
+dns:
+  cf:
+    DNS-over-HTTPS: "https://example.com/dns-query"
+`
+	if err := writeTemp(y); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig("/tmp/ecs_test_config.yaml"); err == nil {
+		t.Fatalf("非法 adaptive_stat 应报错")
+	}
+}
+
+func TestLoadConfigAdaptiveDisabled(t *testing.T) {
+	y := `
+listeners:
+  doh:
+    enabled: true
+cert:
+  mode: "acme"
+  cert_path: "/tmp/a.pem"
+  key_path: "/tmp/b.pem"
+adaptive_sample_requests: 0
+dns:
+  cf:
+    DNS-over-HTTPS: "https://example.com/dns-query"
+`
+	if err := writeTemp(y); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfig("/tmp/ecs_test_config.yaml")
+	if err != nil {
+		t.Fatalf("LoadConfig 失败: %v", err)
+	}
+	if c.AdaptiveSampleRequests == nil || *c.AdaptiveSampleRequests != 0 {
+		t.Fatalf("adaptive_sample_requests=0 应保留为禁用，得到 %v", c.AdaptiveSampleRequests)
+	}
+}
+
+func TestLoadConfigAdaptiveNegative(t *testing.T) {
+	y := `
+listeners:
+  doh:
+    enabled: true
+cert:
+  mode: "acme"
+  cert_path: "/tmp/a.pem"
+  key_path: "/tmp/b.pem"
+adaptive_sample_requests: -1
+dns:
+  cf:
+    DNS-over-HTTPS: "https://example.com/dns-query"
+`
+	if err := writeTemp(y); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig("/tmp/ecs_test_config.yaml"); err == nil {
+		t.Fatalf("负数 adaptive_sample_requests 应报错")
+	}
+}
