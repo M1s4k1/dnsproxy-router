@@ -19,6 +19,7 @@ var errUpstreamTimeout = errors.New("upstream query timeout")
 type adaptiveOpts struct {
 	sampleRequests       int
 	graceMs              int
+	bucketMs             int
 	keep                 int
 	lockMinutes          int
 	stat                 string
@@ -68,6 +69,9 @@ type adaptiveUpstream struct {
 var _ upstream.Upstream = (*adaptiveUpstream)(nil)
 
 func newAdaptiveUpstream(members []racingMember, opts adaptiveOpts) *adaptiveUpstream {
+	if opts.bucketMs <= 0 {
+		opts.bucketMs = 5
+	}
 	// 标签用于日志/选路标识；未提供名称时退回上游地址。
 	if len(opts.names) != len(members) {
 		opts.names = make([]string, len(members))
@@ -286,16 +290,11 @@ func (a *adaptiveUpstream) evaluateLocked(now time.Time) {
 		return entries[i].idx < entries[j].idx
 	})
 
-	selected := make([]int, 0, a.opts.keep)
-	for _, e := range entries {
-		if e.stat > allowed+1e-9 {
-			continue
-		}
-		if len(selected) >= a.opts.keep {
-			break
-		}
-		selected = append(selected, e.idx)
+	weights := make([]int, len(a.members))
+	for i := range a.members {
+		weights[i] = a.members[i].weight
 	}
+	selected := selectAdaptive(entries, weights, a.opts.graceMs, a.opts.bucketMs, a.opts.keep)
 	if len(selected) == 0 {
 		selected = append(selected, entries[0].idx)
 	}
@@ -338,12 +337,97 @@ func (a *adaptiveUpstream) evaluateLocked(now time.Time) {
 			"fastest_ms", minStat,
 			"grace_ms", float64(a.opts.graceMs),
 			"allowed_ms", allowed,
+			"bucket_ms", float64(a.opts.bucketMs),
 			"kept", len(selected),
 			"selected", selectedLabels,
 			"all", b.String(),
 			"locked_until", a.lockedUntil,
 		)
 	}
+}
+
+// selectAdaptive 按自适应规则从上传统计条目中选出最终保留的上游下标：
+//  1. 允许耗时 allowed = 最快统计值 + graceMs，仅保留统计值 <= allowed 的条目；
+//  2. 对保留条目按统计值升序分组：以当前最小耗时为起点 x，所有统计值 <= x+bucketMs
+//     的条目归入同一并列组，然后从下一个未分组的最小值开始下一组；
+//  3. 按组从低到高累积整组成员，直到已包含成员数 >= keep（不足则取全部）；
+//  4. 将累积成员按权重降序排序（权重相同按统计值升序、再按下标升序），取前 keep 个。
+//
+// 返回的每个下标对应 entries[idx].idx（即成员下标）。
+func selectAdaptive(entries []adaptiveStatEntry, weights []int, graceMs, bucketMs, keep int) []int {
+	if len(entries) == 0 {
+		return nil
+	}
+	if keep <= 0 {
+		keep = 1
+	}
+	if bucketMs < 0 {
+		bucketMs = 0
+	}
+
+	sorted := make([]adaptiveStatEntry, len(entries))
+	copy(sorted, entries)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].stat != sorted[j].stat {
+			return sorted[i].stat < sorted[j].stat
+		}
+		return sorted[i].idx < sorted[j].idx
+	})
+
+	minStat := sorted[0].stat
+	allowed := minStat + float64(graceMs)
+	filtered := make([]adaptiveStatEntry, 0, len(sorted))
+	for _, e := range sorted {
+		if e.stat <= allowed+1e-9 {
+			filtered = append(filtered, e)
+		}
+	}
+	if len(filtered) == 0 {
+		filtered = append(filtered, sorted[0])
+	}
+
+	// 按耗时窗口分组（以组内最小耗时为起点），累积整组直到覆盖 keep 个成员。
+	pool := make([]adaptiveStatEntry, 0, len(filtered))
+	for i := 0; i < len(filtered); {
+		anchor := filtered[i].stat
+		upper := anchor + float64(bucketMs)
+		j := i
+		for j < len(filtered) && filtered[j].stat <= upper+1e-9 {
+			j++
+		}
+		pool = append(pool, filtered[i:j]...)
+		i = j
+		if len(pool) >= keep {
+			break
+		}
+	}
+
+	weightOf := func(idx int) int {
+		if idx >= 0 && idx < len(weights) {
+			return weights[idx]
+		}
+		return 1
+	}
+	sort.SliceStable(pool, func(i, j int) bool {
+		wi, wj := weightOf(pool[i].idx), weightOf(pool[j].idx)
+		if wi != wj {
+			return wi > wj
+		}
+		if pool[i].stat != pool[j].stat {
+			return pool[i].stat < pool[j].stat
+		}
+		return pool[i].idx < pool[j].idx
+	})
+
+	n := keep
+	if n > len(pool) {
+		n = len(pool)
+	}
+	selected := make([]int, 0, n)
+	for _, e := range pool[:n] {
+		selected = append(selected, e.idx)
+	}
+	return selected
 }
 
 // computeAdaptiveStat 计算一组耗时样本（毫秒）的统计量。

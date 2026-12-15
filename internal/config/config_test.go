@@ -863,7 +863,7 @@ dns:
 		t.Fatalf("LoadConfig 失败: %v", err)
 	}
 	if c.AdaptiveSampleRequests == nil || *c.AdaptiveSampleRequests != 100 || c.AdaptiveGraceMs != 15 ||
-		c.AdaptiveKeep != 1 || c.AdaptiveLockMinutes != 1440 ||
+		c.AdaptiveBucketMs != 5 || c.AdaptiveKeep != 1 || c.AdaptiveLockMinutes != 1440 ||
 		c.AdaptiveStat != "median" || c.AdaptiveTimeoutMs != 3000 {
 		t.Fatalf("自适应默认值错误: %+v", c)
 	}
@@ -880,6 +880,7 @@ cert:
   key_path: "/tmp/b.pem"
 adaptive_sample_requests: 20
 adaptive_grace_ms: 50
+adaptive_bucket_ms: 8
 adaptive_keep: 2
 adaptive_lock_minutes: 720
 adaptive_stat: mean
@@ -896,7 +897,7 @@ dns:
 		t.Fatalf("LoadConfig 失败: %v", err)
 	}
 	if c.AdaptiveSampleRequests == nil || *c.AdaptiveSampleRequests != 20 || c.AdaptiveGraceMs != 50 ||
-		c.AdaptiveKeep != 2 || c.AdaptiveLockMinutes != 720 ||
+		c.AdaptiveBucketMs != 8 || c.AdaptiveKeep != 2 || c.AdaptiveLockMinutes != 720 ||
 		c.AdaptiveStat != "mean" || c.AdaptiveTimeoutMs != 1500 {
 		t.Fatalf("自适应参数解析错误: %+v", c)
 	}
@@ -969,5 +970,27 @@ dns:
 	}
 	if _, err := LoadConfig("/tmp/ecs_test_config.yaml"); err == nil {
 		t.Fatalf("负数 adaptive_sample_requests 应报错")
+	}
+}
+
+func TestLoadConfigAdaptiveBucketNegative(t *testing.T) {
+	y := `
+listeners:
+  doh:
+    enabled: true
+cert:
+  mode: "acme"
+  cert_path: "/tmp/a.pem"
+  key_path: "/tmp/b.pem"
+adaptive_bucket_ms: -1
+dns:
+  cf:
+    DNS-over-HTTPS: "https://example.com/dns-query"
+`
+	if err := writeTemp(y); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig("/tmp/ecs_test_config.yaml"); err == nil {
+		t.Fatalf("负数 adaptive_bucket_ms 应报错")
 	}
 }

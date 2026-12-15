@@ -44,6 +44,7 @@
 | `race_window` | `weighted` 模式的延时窗口 | `50ms` |
 | `adaptive_sample_requests` | 自适应选路：测量轮每个上游收集的耗时样本数（≈请求数）；`0` 禁用自适应选路，未设置默认 100，负数报错 | `100` |
 | `adaptive_grace_ms` | 自适应选路：宽限值（毫秒），允许耗时 = 最快统计值 + grace；`0` 回退默认、负数报错 | `15` |
+| `adaptive_bucket_ms` | 自适应选路：耗时分组窗口（毫秒），以当前最小耗时为起点 `<= 起点+bucket` 归入同一并列组；`0` 回退默认、负数报错 | `5` |
 | `adaptive_keep` | 自适应选路：筛选后最多保留的上游数量（至少保留 1 个） | `1` |
 | `adaptive_lock_minutes` | 自适应选路：筛选结果锁定时长（分钟） | `1440` |
 | `adaptive_stat` | 自适应选路：耗时统计量：`mean` \| `median` \| `trimmed_mean` | `median` |
@@ -216,15 +217,22 @@ race_window: 50ms
    失败/超时/无响应样本以 `adaptive_timeout_ms` 作为惩罚值计入统计。
 2. **统计**：对每个上游的样本计算 `adaptive_stat`（`mean` 平均 / `median` 中位数 /
    `trimmed_mean` 去掉最高最低各 10% 后平均）。
-3. **筛选**：`allowed = 最快统计值 + adaptive_grace_ms`；统计值 `<= allowed` 的上游按耗时
-   升序排序，最多保留 `adaptive_keep` 个（不足 keep 时保留全部达标者，至少保留 1 个）。
-4. **锁定**：接下来 `adaptive_lock_minutes` 分钟内只对保留的上游使用原有竞速方案
+3. **过滤**：`allowed = 最快统计值 + adaptive_grace_ms`；只保留统计值 `<= allowed` 的上游。
+4. **耗时分组**：对保留的上游按统计值升序排列，以当前未分组的最小耗时为起点 `x`，
+   所有统计值 `<= x + adaptive_bucket_ms` 的上游归为同一并列组，然后从下一个未分组的
+   最小耗时开始下一组。例如统计值 `3,5,12,16,21,34`、`bucket_ms=5` 时分组为
+   `[3,5]`、`[12,16]`、`[21]`、`[34]`。
+5. **取组 + 权重排序**：按组从低到高累积整组成员，直到已包含成员数 `>= adaptive_keep`
+   （不足则取全部组）。把这些组内的所有成员按 `upstream_weights` 权重降序排序
+   （权重相同按统计值升序、再按成员顺序），取前 `adaptive_keep` 个。
+6. **锁定**：接下来 `adaptive_lock_minutes` 分钟内只对保留的上游使用原有竞速方案
    （`adaptive_keep: 1` 时即为单上游透传，不再并发其他上游，从而显著减少上游请求）。
-5. **到期**：锁定时长结束后的第一条查询触发新一轮测量轮。
+7. **到期**：锁定时长结束后的第一条查询触发新一轮测量轮。
 
 ```yaml
 adaptive_sample_requests: 100
 adaptive_grace_ms: 15
+adaptive_bucket_ms: 5
 adaptive_keep: 1
 adaptive_lock_minutes: 1440   # 24 小时
 adaptive_stat: median

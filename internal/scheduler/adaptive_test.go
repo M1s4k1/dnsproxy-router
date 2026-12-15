@@ -262,3 +262,62 @@ func TestAdaptiveTimeoutPenalty(t *testing.T) {
 		t.Fatalf("hang 测量轮应被调用 2 次，实际 %d", hang.calls.Load())
 	}
 }
+
+// TestSelectAdaptiveBucketsAndWeights 验证新筛选逻辑：
+// 耗时 3,5,12,16,21,34ms，bucket=5ms，分组 [3,5] [12,16] [21] [34]；
+// keep=3 时取前两组 [3,5]+[12,16]，再按权重排序取前 3。
+func TestSelectAdaptiveBucketsAndWeights(t *testing.T) {
+	stats := []float64{3, 5, 12, 16, 21, 34}
+	entries := make([]adaptiveStatEntry, len(stats))
+	for i, s := range stats {
+		entries[i] = adaptiveStatEntry{idx: i, stat: s}
+	}
+	weights := []int{1, 2, 3, 4, 5, 6}
+
+	got := selectAdaptive(entries, weights, 100, 5, 3)
+	want := []int{3, 2, 1} // 16(w4), 12(w3), 5(w2)
+	if len(got) != len(want) {
+		t.Fatalf("keep=3 selected=%v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("keep=3 selected=%v, want %v", got, want)
+		}
+	}
+
+	got = selectAdaptive(entries, weights, 100, 5, 4) // [3,5]+[12,16] 全取，按权重 16,12,5,3
+	want = []int{3, 2, 1, 0}
+	for i := range want {
+		if i >= len(got) || got[i] != want[i] {
+			t.Fatalf("keep=4 selected=%v, want %v", got, want)
+		}
+	}
+
+	got = selectAdaptive(entries, weights, 100, 5, 5) // 追加 [21] 组
+	want = []int{4, 3, 2, 1, 0}
+	for i := range want {
+		if i >= len(got) || got[i] != want[i] {
+			t.Fatalf("keep=5 selected=%v, want %v", got, want)
+		}
+	}
+
+	// grace 过滤：allowed=3+10=13，只留 [3,5,12]；首组 [3,5] 已有 2 个 >= keep=1，
+	// 池为 [3(w1),5(w2)]，按权重选 5ms（idx 1）即使它比 3ms 慢。
+	got = selectAdaptive(entries, weights, 10, 5, 1)
+	want = []int{1}
+	if len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("grace+bucket selected=%v, want %v", got, want)
+	}
+
+	// 边界包含：anchor 3 + bucket 5 = 8，8ms 应归入 [3,8] 同组。
+	// 给 8ms 更高权重且 keep=1：若 8ms 在首组内则按权重选中 idx=1，
+	// 若边界为开区间（8ms 落到下一组）则首组只有 3ms，结果会是 idx=0。
+	boundary := []adaptiveStatEntry{
+		{idx: 0, stat: 3},
+		{idx: 1, stat: 8},
+	}
+	got = selectAdaptive(boundary, []int{1, 10}, 100, 5, 1)
+	if len(got) != 1 || got[0] != 1 {
+		t.Fatalf("boundary selected=%v, want [1] (8ms 应包含在首组内)", got)
+	}
+}

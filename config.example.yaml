@@ -108,11 +108,17 @@ race_window: 50ms
 # 自适应选路 + 锁定（在每家服务商选出最优模式后生效）：
 # 测量轮让所有候选上游按上方 fastest/weighted 方案并发竞速并记录各自耗时；
 # 每个上游收集 sample_requests 个样本后计算统计值（mean/median/trimmed_mean），
-# 保留 统计值 <= 最快统计值 + grace_ms 的上游中耗时最短的前 keep 个；
+# 1) 保留 统计值 <= 最快统计值 + grace_ms 的上游；
+# 2) 对保留的上游按耗时分组：以当前最小耗时为起点 x，<= x + bucket_ms 的归入同一
+#    并列组，再从下一个未分组的最小耗时开始下一组；
+# 3) 按组从低到高累积整组成员，直到成员数 >= keep（不足则取全部组）；
+# 4) 将累积成员按 upstream_weights 权重降序排序（权重相同按耗时升序、再按下标），
+#    取前 keep 个；
 # 接下来 lock_minutes 分钟内只用这些保留的上游竞速（减少上游重复请求），
 # 到期后由下一条查询触发新一轮测量。失败/超时样本按 timeout_ms 惩罚。
 adaptive_sample_requests: 100   # 0 表示禁用自适应选路，回到原有全量竞速
 adaptive_grace_ms: 15
+adaptive_bucket_ms: 5         # 耗时分组窗口（毫秒）
 adaptive_keep: 1
 adaptive_lock_minutes: 1440   # 分钟，1440 = 24 小时
 adaptive_stat: median         # mean | median | trimmed_mean

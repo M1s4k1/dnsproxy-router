@@ -310,6 +310,7 @@ func (s *Scheduler) probeAndSelect(ctx context.Context) {
 			agg = newAdaptiveUpstream(members, adaptiveOpts{
 				sampleRequests:       *s.cfg.AdaptiveSampleRequests,
 				graceMs:              s.cfg.AdaptiveGraceMs,
+				bucketMs:             s.cfg.AdaptiveBucketMs,
 				keep:                 s.cfg.AdaptiveKeep,
 				lockMinutes:          s.cfg.AdaptiveLockMinutes,
 				stat:                 s.cfg.AdaptiveStat,

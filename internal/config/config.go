@@ -135,6 +135,9 @@ type Config struct {
 	AdaptiveSampleRequests *int `yaml:"adaptive_sample_requests"`
 	// AdaptiveGraceMs: 自适应选路宽限值（毫秒）：允许耗时 = 最快统计值 + grace_ms（默认 15）。
 	AdaptiveGraceMs int `yaml:"adaptive_grace_ms"`
+	// AdaptiveBucketMs: 自适应选路分组窗口（毫秒）：筛选出的上游按耗时分组，
+	// 以当前最小耗时为起点，耗时 <= 起点 + bucket_ms 视为同一组（并列），默认 5。
+	AdaptiveBucketMs int `yaml:"adaptive_bucket_ms"`
 	// AdaptiveKeep: 自适应选路筛选后最多保留的上游数量（默认 1）。
 	AdaptiveKeep int `yaml:"adaptive_keep"`
 	// AdaptiveLockMinutes: 筛选结果锁定时长（分钟，默认 1440 即 24 小时）。
@@ -304,6 +307,7 @@ func DefaultConfig() Config {
 		// Adaptive 选路默认开启：100 条测量样本、15ms 宽限、保留 1 个、锁定 24 小时、median、超时 3s。
 		AdaptiveSampleRequests: intPtr(100),
 		AdaptiveGraceMs:        15,
+		AdaptiveBucketMs:       5,
 		AdaptiveKeep:           1,
 		AdaptiveLockMinutes:    1440,
 		AdaptiveStat:           "median",
@@ -498,6 +502,12 @@ func (c *Config) normalize() error {
 	}
 	if c.AdaptiveGraceMs == 0 {
 		c.AdaptiveGraceMs = 15
+	}
+	if c.AdaptiveBucketMs < 0 {
+		return fmt.Errorf("adaptive_bucket_ms 不能为负，当前为 %d", c.AdaptiveBucketMs)
+	}
+	if c.AdaptiveBucketMs == 0 {
+		c.AdaptiveBucketMs = 5
 	}
 	if c.AdaptiveKeep <= 0 {
 		c.AdaptiveKeep = 1
